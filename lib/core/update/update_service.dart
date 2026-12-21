@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive/hive.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 /// A newer release found on GitHub (or the Codeberg backup).
@@ -91,35 +90,6 @@ class UpdateService {
     throw last!;
   }
 
-  /// Latest **stable** release — GitHub's /releases/latest excludes
-  /// pre-releases, so this is the toggle-off behaviour (unchanged from before).
-  Future<Map<String, dynamic>?> _latestStableRelease() async {
-    return getFirst<Map<String, dynamic>>(_latestUrls);
-  }
-
-  /// Newest release **including pre-releases** — the toggle-on behaviour.
-  /// Scans the recent releases list and returns the highest version by
-  /// [compareVersions]; skips drafts.
-  Future<Map<String, dynamic>?> _newestBetaRelease() async {
-    final list = await getFirst<List<dynamic>>(_releasesUrls);
-    if (list == null || list.isEmpty) return null;
-    Map<String, dynamic>? best;
-    var bestVer = '';
-    for (final item in list) {
-      if (item is! Map) continue;
-      final m = item.cast<String, dynamic>();
-      if (m['draft'] == true) continue;
-      final tag = ((m['tag_name'] as String?) ?? '').trim();
-      if (tag.isEmpty) continue;
-      final v = tag.startsWith('v') ? tag.substring(1) : tag;
-      if (best == null || compareVersions(v, bestVer) > 0) {
-        best = m;
-        bestVer = v;
-      }
-    }
-    return best;
-  }
-
   /// The installed version string (e.g. "1.2.0"), for display.
   Future<String> currentVersion() async {
     try {
@@ -158,9 +128,6 @@ class UpdateService {
     (await _box()).put(_skipKey, version);
   }
 
-  Future<String?> _skippedVersion() async =>
-      (await _box()).get(_skipKey) as String?;
-
   /// Whether the user opted into pre-release (beta) updates. Defaults to false.
   Future<bool> betaOptIn() async =>
       (await _box()).get(_betaKey, defaultValue: false) as bool;
@@ -172,18 +139,6 @@ class UpdateService {
   Future<Box> _box() async => Hive.isBoxOpen(_boxName)
       ? Hive.box(_boxName)
       : await openBoxSafely(_boxName);
-
-  /// This device's supported ABIs, best-first (e.g. ["arm64-v8a","armeabi-v7a"]).
-  /// Empty on non-Android or any error — callers fall back to the universal APK.
-  Future<List<String>> _deviceAbis() async {
-    try {
-      if (!Platform.isAndroid) return const [];
-      final info = await DeviceInfoPlugin().androidInfo;
-      return info.supportedAbis;
-    } catch (_) {
-      return const [];
-    }
-  }
 
   /// Pick the asset to download. Prefer the per-ABI APK matching THIS device
   /// (in the device's own ABI-preference order) — it's ~40% smaller than the

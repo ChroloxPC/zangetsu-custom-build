@@ -18,17 +18,6 @@ class _AboutSettingsScreenState extends State<AboutSettingsScreen> {
   static const String _discordUrl = kDiscordInviteUrl;
   static const String _githubUrl = 'https://github.com/Spyou/Zangetsu';
 
-  final UpdateService _updateService = UpdateService();
-  bool _betaUpdates = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _updateService.betaOptIn().then((v) {
-      if (mounted) setState(() => _betaUpdates = v);
-    });
-  }
-
   Future<void> _open(String url) async {
     final uri = Uri.parse(url);
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {

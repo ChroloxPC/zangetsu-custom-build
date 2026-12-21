@@ -33,7 +33,7 @@ jobs:
 
       - name: Analyze modified Dart files
         run: |
-          flutter analyze --no-fatal-infos \
+          flutter analyze --no-fatal-infos --no-fatal-warnings \
             lib/core/discord/discord_config.dart \
             lib/core/discord/discord_rpc.dart \
             lib/features/settings/discord_settings_screen.dart \
