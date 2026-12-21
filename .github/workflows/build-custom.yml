@@ -64,18 +64,13 @@ jobs:
       - name: Inject official Discord Social SDK & re-sign APK
         run: |
           set -euo pipefail
-          mkdir -p /tmp/discord_patch
-          curl -sL -o /tmp/discord_patch/official.apk \
+          mkdir -p /tmp/discord_patch/mini
+          curl -fSL -o /tmp/discord_patch/official.apk \
             "https://github.com/Spyou/Zangetsu/releases/download/v2.3.8/Zangetsu-v2.3.8-arm64-v8a.apk"
-          curl -sL -o /tmp/discord_patch/apktool.jar \
+          curl -fSL -o /tmp/discord_patch/apktool.jar \
             "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
 
-          # Find baksmali and smali main classes inside apktool.jar
-          BAKSMALI_MAIN=$(zipinfo -1 /tmp/discord_patch/apktool.jar | grep -E 'baksmali/Main\.class$' | sed 's/\.class$//;s/\//./g' | head -n1)
-          SMALI_MAIN=$(zipinfo -1 /tmp/discord_patch/apktool.jar | grep -E 'smali/Main\.class$' | sed 's/\.class$//;s/\//./g' | head -n1)
-          echo "Using baksmali=$BAKSMALI_MAIN smali=$SMALI_MAIN"
-
-          # Extract classes*.dex containing com/discord/socialsdk and disassemble only com/discord
+          # Find classes*.dex containing com/discord/socialsdk
           DEX_MATCH=$(python3 -c '
           import zipfile
           with zipfile.ZipFile("/tmp/discord_patch/official.apk") as z:
@@ -85,11 +80,18 @@ jobs:
                       break
           ')
           echo "Discord SDK found in $DEX_MATCH"
-          unzip -p /tmp/discord_patch/official.apk "$DEX_MATCH" > /tmp/discord_patch/source.dex
-          java -cp /tmp/discord_patch/apktool.jar "$BAKSMALI_MAIN" d /tmp/discord_patch/source.dex -o /tmp/discord_patch/smali_all
-          mkdir -p /tmp/discord_patch/smali_discord/com
-          mv /tmp/discord_patch/smali_all/com/discord /tmp/discord_patch/smali_discord/com/discord
-          java -cp /tmp/discord_patch/apktool.jar "$SMALI_MAIN" a /tmp/discord_patch/smali_discord -o /tmp/discord_patch/discord_socialsdk.dex
+
+          # Disassemble only that dex using apktool, keep only com/discord/*, and reassemble
+          unzip -p /tmp/discord_patch/official.apk AndroidManifest.xml > /tmp/discord_patch/mini/AndroidManifest.xml
+          unzip -p /tmp/discord_patch/official.apk "$DEX_MATCH" > /tmp/discord_patch/mini/classes.dex
+          (cd /tmp/discord_patch/mini && zip -0 /tmp/discord_patch/mini.apk AndroidManifest.xml classes.dex)
+          java -jar /tmp/discord_patch/apktool.jar d -r -f -o /tmp/discord_patch/decoded /tmp/discord_patch/mini.apk
+          mkdir -p /tmp/discord_patch/keep_smali/com
+          mv /tmp/discord_patch/decoded/smali/com/discord /tmp/discord_patch/keep_smali/com/discord
+          rm -rf /tmp/discord_patch/decoded/smali/*
+          mv /tmp/discord_patch/keep_smali/com /tmp/discord_patch/decoded/smali/com
+          java -jar /tmp/discord_patch/apktool.jar b -o /tmp/discord_patch/rebuilt_dex.apk /tmp/discord_patch/decoded
+          unzip -p /tmp/discord_patch/rebuilt_dex.apk classes.dex > /tmp/discord_patch/discord_socialsdk.dex
 
           # Copy native Discord SDK .so libs
           mkdir -p /tmp/discord_patch/apk_add/lib/arm64-v8a
