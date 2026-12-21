@@ -1,0 +1,143 @@
+name: Build Custom Zangetsu v2.3.8
+
+on:
+  push:
+    branches: [custom-v2.3.8]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.7"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze modified Dart files
+        run: |
+          flutter analyze --no-fatal-infos \
+            lib/core/discord/discord_config.dart \
+            lib/core/discord/discord_rpc.dart \
+            lib/features/settings/discord_settings_screen.dart \
+            lib/core/update/update_service.dart \
+            lib/features/settings/settings_about.dart \
+            lib/core/announce/announcement_service.dart \
+            lib/core/notify/notification_service.dart \
+            lib/core/notify/push_service.dart \
+            lib/core/notify/cs_notify.dart \
+            lib/core/notify/subscription_checker.dart \
+            lib/features/home/home_screen.dart \
+            lib/features/sources/sources_ui.dart \
+            lib/features/sources/bloc/sources_event.dart \
+            lib/features/sources/bloc/sources_bloc.dart \
+            lib/features/sources/zangetsu_sources_screen.dart \
+            lib/features/sources/cloudstream_sources_screen.dart \
+            lib/features/sources/aniyomi_repo_tab.dart \
+            lib/features/sources/aniyomi_sources_screen.dart \
+            lib/features/sources/mihon_repo_tab.dart \
+            lib/features/sources/mangayomi_sources_screen.dart \
+            lib/features/sources/lnreader_sources_screen.dart
+
+      - name: Build release arm64-v8a APK
+        env:
+          ZANGETSU_NO_DISCORD: "1"
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Inject official Discord Social SDK & re-sign APK
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/discord_patch
+          curl -sL -o /tmp/discord_patch/official.apk \
+            "https://github.com/Spyou/Zangetsu/releases/download/v2.3.8/Zangetsu-v2.3.8-arm64-v8a.apk"
+          curl -sL -o /tmp/discord_patch/apktool.jar \
+            "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
+
+          # Find baksmali and smali main classes inside apktool.jar
+          BAKSMALI_MAIN=$(zipinfo -1 /tmp/discord_patch/apktool.jar | grep -E 'baksmali/Main\.class$' | sed 's/\.class$//;s/\//./g' | head -n1)
+          SMALI_MAIN=$(zipinfo -1 /tmp/discord_patch/apktool.jar | grep -E 'smali/Main\.class$' | sed 's/\.class$//;s/\//./g' | head -n1)
+          echo "Using baksmali=$BAKSMALI_MAIN smali=$SMALI_MAIN"
+
+          # Extract classes*.dex containing com/discord/socialsdk and disassemble only com/discord
+          DEX_MATCH=$(python3 -c '
+          import zipfile
+          with zipfile.ZipFile("/tmp/discord_patch/official.apk") as z:
+              for n in z.namelist():
+                  if n.endswith(".dex") and b"com/discord/socialsdk" in z.read(n):
+                      print(n)
+                      break
+          ')
+          echo "Discord SDK found in $DEX_MATCH"
+          unzip -p /tmp/discord_patch/official.apk "$DEX_MATCH" > /tmp/discord_patch/source.dex
+          java -cp /tmp/discord_patch/apktool.jar "$BAKSMALI_MAIN" d /tmp/discord_patch/source.dex -o /tmp/discord_patch/smali_all
+          mkdir -p /tmp/discord_patch/smali_discord/com
+          mv /tmp/discord_patch/smali_all/com/discord /tmp/discord_patch/smali_discord/com/discord
+          java -cp /tmp/discord_patch/apktool.jar "$SMALI_MAIN" a /tmp/discord_patch/smali_discord -o /tmp/discord_patch/discord_socialsdk.dex
+
+          # Copy native Discord SDK .so libs
+          mkdir -p /tmp/discord_patch/apk_add/lib/arm64-v8a
+          unzip -p /tmp/discord_patch/official.apk lib/arm64-v8a/libdiscord_partner_sdk.so > /tmp/discord_patch/apk_add/lib/arm64-v8a/libdiscord_partner_sdk.so
+          unzip -p /tmp/discord_patch/official.apk lib/arm64-v8a/libzangetsu_discord.so > /tmp/discord_patch/apk_add/lib/arm64-v8a/libzangetsu_discord.so
+
+          # Determine next classesN.dex index in built APK
+          BUILT_APK="build/app/outputs/flutter-apk/app-release.apk"
+          NEXT_DEX=$(python3 -c '
+          import zipfile, re
+          with zipfile.ZipFile("'"$BUILT_APK"'") as z:
+              nums = [int(m.group(1) or 1) for n in z.namelist() if (m := re.fullmatch(r"classes(\d*)\.dex", n))]
+              print(f"classes{max(nums) + 1}.dex")
+          ')
+          echo "Adding $NEXT_DEX"
+          cp /tmp/discord_patch/discord_socialsdk.dex "/tmp/discord_patch/apk_add/$NEXT_DEX"
+
+          # Strip old META-INF signatures, add files, zipalign, and sign
+          cp "$BUILT_APK" /tmp/discord_patch/unsigned.apk
+          zip -d /tmp/discord_patch/unsigned.apk "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+          (cd /tmp/discord_patch/apk_add && zip -r /tmp/discord_patch/unsigned.apk .)
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          "$BUILD_TOOLS/zipalign" -p -f 4 /tmp/discord_patch/unsigned.apk /tmp/discord_patch/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore /tmp/discord_patch/release.jks \
+            -alias zangetsu \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass zangetsu -keypass zangetsu \
+            -dname "CN=Zangetsu, OU=Custom, O=Custom, L=Unknown, ST=Unknown, C=US"
+
+          mkdir -p out
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/discord_patch/release.jks \
+            --ks-key-alias zangetsu \
+            --ks-pass pass:zangetsu \
+            --key-pass pass:zangetsu \
+            --out out/Zangetsu-v2.3.8-custom-arm64-v8a.apk \
+            /tmp/discord_patch/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose out/Zangetsu-v2.3.8-custom-arm64-v8a.apk
+          ls -lh out/Zangetsu-v2.3.8-custom-arm64-v8a.apk
+
+      - name: Upload Custom APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zangetsu-v2.3.8-custom-arm64-v8a
+          path: out/Zangetsu-v2.3.8-custom-arm64-v8a.apk
+          retention-days: 7
